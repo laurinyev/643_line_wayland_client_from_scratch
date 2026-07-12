@@ -11,13 +11,13 @@ fn u32le(buf: &mut Vec<u8>, x: u32) {
 }
 
 #[derive(Debug)]
-struct Message {
+struct WaylandMessage {
     object: u32,
     opcode: u16,
     payload: Vec<u8>
 }
 
-impl Message {
+impl WaylandMessage {
     fn new(object: u32, opcode: u16, payload: &[u8]) -> Self {
         Self { object, opcode, payload: payload.to_vec() }
     }
@@ -51,6 +51,62 @@ impl Message {
     } 
 }
 
+#[derive(Debug)]
+struct WaylandGlobal {
+    num_name: u32,
+    str_name: String,
+    version: u32
+}
+
+impl WaylandGlobal {
+    fn recv(stream: &mut UnixStream) -> std::io::Result<Self> {
+        let response = WaylandMessage::recv(stream)?;
+        let num_name = u32::from_ne_bytes(response.payload[0..4].try_into().unwrap());
+        let str_name_size = u32::from_ne_bytes(response.payload[4..8].try_into().unwrap());
+
+        // minust the null terminator
+        let str_name = std::str::from_utf8(&response.payload[8..(str_name_size+7) as usize]) 
+                                .or(Err(std::io::Error::new(std::io::ErrorKind::Other, "could not create string")))?;
+        let padded = (str_name_size + 3) & !3;
+        let version = u32::from_ne_bytes(response.payload[(padded+8) as usize..(padded+12) as usize].try_into().unwrap());
+        Ok(
+            Self { num_name, str_name: str_name.to_string(), version}
+        )
+    }
+}
+
+#[derive(Debug)]
+struct WaylandRegistry {
+    globals: Vec<WaylandGlobal> 
+}
+
+impl WaylandRegistry {
+    fn get(stream: &mut UnixStream) -> std::io::Result<Self> {
+        WaylandMessage::new(1, 1, &[2, 0, 0, 0]).send(stream)?;
+
+        //recieve the first blocking to wait for the server 
+        let first = WaylandGlobal::recv(stream)?; 
+        let mut globals = vec![first];
+
+        stream.set_nonblocking(true)?;
+        
+        'l: loop {
+            match WaylandGlobal::recv(stream) {
+                Ok(v) => {
+                    globals.push(v);   
+                },
+                Err(_) => break 'l
+            }
+        };
+
+        stream.set_nonblocking(false)?;
+        
+        Ok(
+            Self { globals }
+        )
+    }
+}
+
 fn main() -> std::io::Result<()>{
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap();
     let display = std::env::var("WAYLAND_DISPLAY")
@@ -60,10 +116,8 @@ fn main() -> std::io::Result<()>{
 
     let mut stream = UnixStream::connect(socket)?;
    
-    Message::new(1, 1, &[2, 0, 0, 0]).send(&mut stream)?;
-
-    let response = Message::recv(&mut stream)?;
-    println!("{response:?}");
+    let reg = WaylandRegistry::get(&mut stream)?;
+    println!("{reg:?}");
 
     Ok(())
 }
