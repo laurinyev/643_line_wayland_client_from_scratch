@@ -1,5 +1,6 @@
+#![allow(unused)]
 use std::{ 
-    env::args, io::{Read, Write}, net::*, os::unix::net::UnixStream, process::exit
+    io::{Read, Write}, os::unix::net::UnixStream
 };
 
 fn u16le(buf: &mut Vec<u8>, x: u16) {
@@ -8,6 +9,21 @@ fn u16le(buf: &mut Vec<u8>, x: u16) {
 
 fn u32le(buf: &mut Vec<u8>, x: u32) {
     buf.extend_from_slice(&x.to_ne_bytes());
+}
+
+struct WaylandIdAllocator{
+    latest_id: u32
+}
+
+impl WaylandIdAllocator {
+    fn new() -> Self {
+        Self { latest_id: 1 }
+    }
+
+    fn alloc(&mut self) -> u32 {
+        self.latest_id += 1;
+        return self.latest_id;
+    }
 }
 
 #[derive(Debug)]
@@ -81,8 +97,10 @@ struct WaylandRegistry {
 }
 
 impl WaylandRegistry {
-    fn get(stream: &mut UnixStream) -> std::io::Result<Self> {
-        WaylandMessage::new(1, 1, &[2, 0, 0, 0]).send(stream)?;
+    fn get(stream: &mut UnixStream, id_alloc: &mut WaylandIdAllocator) -> std::io::Result<Self> {
+        let mut msg = Vec::new();
+        u32le(&mut msg, id_alloc.alloc());
+        WaylandMessage::new(1, 1, &msg).send(stream)?;
 
         //recieve the first blocking to wait for the server 
         let first = WaylandGlobal::recv(stream)?; 
@@ -111,12 +129,12 @@ fn main() -> std::io::Result<()>{
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap();
     let display = std::env::var("WAYLAND_DISPLAY")
         .unwrap_or_else(|_| "wayland-0".to_string());
-
     let socket = format!("{}/{}", runtime, display);
 
+    let mut id_alloc = WaylandIdAllocator::new();
     let mut stream = UnixStream::connect(socket)?;
    
-    let reg = WaylandRegistry::get(&mut stream)?;
+    let reg = WaylandRegistry::get(&mut stream, &mut id_alloc)?;
     println!("{reg:?}");
 
     Ok(())
