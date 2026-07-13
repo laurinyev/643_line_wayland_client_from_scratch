@@ -1,7 +1,10 @@
 #![allow(unused)]
 use std::{ 
-    io::{Read, Write}, os::unix::net::UnixStream
+    io::{Read, Write}, os::{fd::{AsRawFd, OwnedFd}, unix::net::UnixStream}
 };
+
+use rustix::fs::*;
+use memmap2::MmapMut;
 
 fn u16le(buf: &mut Vec<u8>, x: u16) {
     buf.extend_from_slice(&x.to_le_bytes());
@@ -9,6 +12,19 @@ fn u16le(buf: &mut Vec<u8>, x: u16) {
 
 fn u32le(buf: &mut Vec<u8>, x: u32) {
     buf.extend_from_slice(&x.to_le_bytes());
+}
+
+fn string(buf: &mut Vec<u8>, s: &str) {
+    let len = s.len() + 1; 
+
+    u32le(buf, len as u32);
+
+    buf.extend_from_slice(s.as_bytes());
+    buf.push(0);
+
+    while buf.len() % 4 != 0 {
+        buf.push(0);
+    }
 }
 
 struct WaylandIdAllocator{
@@ -62,6 +78,7 @@ impl WaylandMessage {
         msg.extend(&self.payload);
 
         stream.write_all(&msg)?;
+        stream.flush()?;
 
         Ok(())
     } 
@@ -214,13 +231,47 @@ struct WaylandSurface {
 }
 
 impl WaylandSurface {
-    fn commit(&self, stream: &mut UnixStream) -> std::io::Result<()>{
+    fn destroy (&self, stream: &mut UnixStream) -> std::io::Result<()>{
         let mut msg = vec![];
         WaylandMessage::new(self.id, 0, &msg).send(stream)?;
         WaylandMessage::check_messages(stream)?;
 
         Ok(())
     }
+    fn attach_buffer(&self, stream: &mut UnixStream, buffer: &WaylandBuffer, x: u32, y: u32) -> std::io::Result<()>{
+        let mut msg = vec![];
+    
+        u32le(&mut msg, buffer.id);
+        u32le(&mut msg, x);
+        u32le(&mut msg, y);
+
+        WaylandMessage::new(self.id, 1, &msg).send(stream)?;
+        WaylandMessage::check_messages(stream)?;
+
+        Ok(())
+    }
+    fn damage(&self, stream: &mut UnixStream, x: u32, y: u32, width: u32, height: u32) -> std::io::Result<()>{
+        let mut msg = vec![];
+    
+        u32le(&mut msg, x);
+        u32le(&mut msg, y);
+        u32le(&mut msg, width);
+        u32le(&mut msg, height);
+
+        WaylandMessage::new(self.id, 2, &msg).send(stream)?;
+        WaylandMessage::check_messages(stream)?;
+
+        Ok(())
+    }
+    fn commit(&self, stream: &mut UnixStream) -> std::io::Result<()>{
+        let mut msg = vec![];
+        WaylandMessage::new(self.id, 6, &msg).send(stream)?;
+        WaylandMessage::check_messages(stream)?;
+
+        Ok(())
+    }
+    
+    
 }
 
 struct WaylandCompositor {
@@ -258,6 +309,28 @@ struct XDGToplevel {
     height: u32
 }
 
+impl XDGToplevel {
+    fn destroy(&self, stream: &mut UnixStream) -> std::io::Result<()>{
+        let mut msg = vec![];
+        WaylandMessage::new(self.id, 0, &msg).send(stream)?;
+        WaylandMessage::check_messages(stream)?;
+
+        Ok(())
+    } 
+
+    fn set_title(&self, stream: &mut UnixStream,title: &str) -> std::io::Result<()>{
+        let mut msg = vec![];
+
+        string(&mut msg, title);
+
+        WaylandMessage::new(self.id,2, &msg).send(stream)?;
+        WaylandMessage::check_messages(stream)?;
+
+        Ok(())
+    } 
+
+}
+
 struct XDGSurface {
     id: u32
 }
@@ -277,6 +350,92 @@ impl XDGSurface {
             XDGToplevel { id: new_id, width, height}
         )
     }
+}
+
+enum PixelFormat{
+    Argb8888,
+    Xrgb8888
+}
+
+impl PixelFormat {
+    fn into_num(&self) -> u32 {
+        match self {
+            PixelFormat::Argb8888 => 0,
+            PixelFormat::Xrgb8888 => 1
+        }
+    }
+}
+
+struct WaylandBuffer{
+    id: u32,
+    width: u32,
+    height: u32,
+    stride: u32
+}
+
+struct WaylandShmPool{
+    id: u32,
+    size: u32,
+    fd: OwnedFd
+}
+
+impl WaylandShmPool{
+    fn create_buffer(&self, stream: &mut UnixStream, 
+                        id_alloc: &mut WaylandIdAllocator, width: u32, height: u32, 
+                                stride: u32, offset: u32, format: PixelFormat) -> std::io::Result<WaylandBuffer> {
+        
+        let new_id = id_alloc.alloc();
+        let mut msg = vec![];
+
+        u32le(&mut msg, new_id);
+        u32le(&mut msg, offset);
+        u32le(&mut msg, width);
+        u32le(&mut msg, height);
+        u32le(&mut msg, stride);
+        u32le(&mut msg, format.into_num());
+
+        WaylandMessage::new(self.id, 0, &msg).send(stream)?;
+        WaylandMessage::check_messages(stream)?;
+
+        Ok(
+            WaylandBuffer { id: new_id, width, height, stride }
+        )   
+    }
+}
+
+struct WaylandShm{
+    id: u32
+}
+
+impl WaylandShm{
+    fn new(stream: &mut UnixStream, id_alloc: &mut WaylandIdAllocator, registry: &WaylandRegistry) -> std::io::Result<Self> {
+        let id = registry.bind(stream, id_alloc, registry.search("wl_shm").expect("ERROR! crucial protocol wl_shm not found"))?;
+        WaylandMessage::check_messages(stream)?;
+
+        Ok(
+            Self { id }
+        )
+    }
+
+    fn create_pool(&self, stream: &mut UnixStream, id_alloc: &mut WaylandIdAllocator, size: u32) -> std::io::Result<WaylandShmPool> {
+        let new_id = id_alloc.alloc();
+        let mut msg = vec![];
+
+        let file = memfd_create("wayland-shm", MemfdFlags::CLOEXEC)?;
+        ftruncate(&file, size.into());
+        
+        u32le(&mut msg, new_id);
+        u32le(&mut msg, file.as_raw_fd() as u32);
+        u32le(&mut msg, size);
+
+        WaylandMessage::new(self.id, 0, &msg).send(stream)?;
+        WaylandMessage::check_messages(stream)?;
+
+        Ok(
+            WaylandShmPool{ id: new_id, size, fd: file }
+        )
+    }
+
 }
 
 struct WaylandWMBase {
@@ -306,6 +465,7 @@ impl WaylandWMBase {
             XDGSurface { id: new_id }
         )
     }
+
 }
 
 fn main() -> std::io::Result<()>{
@@ -319,14 +479,34 @@ fn main() -> std::io::Result<()>{
    
     let reg = WaylandRegistry::get(&mut stream, &mut id_alloc)?;
 
+    let win_width = 100;
+    let win_height = 100;
+    let win_stride = win_width * 4;
+    let shm_pool_size = win_height * win_stride * 2;
+    
     let prot_compositor = WaylandCompositor::new(&mut stream, &mut id_alloc, &reg)?;
+    let prot_shm        = WaylandShm::new(&mut stream, &mut id_alloc, &reg)?;
     let prot_wm_base    = WaylandWMBase::new(&mut stream, &mut id_alloc, &reg)?;
+
+    let pool = prot_shm.create_pool(&mut stream, &mut id_alloc, shm_pool_size)?;
+    let buffer = pool.create_buffer(&mut stream, &mut id_alloc, win_width, win_height, win_stride, 0, PixelFormat::Xrgb8888)?;
+
+    let mut mmap = unsafe { MmapMut::map_mut(&pool.fd)}?;
+    for x in 0..100 {
+        for y in 0..100 {
+            mmap[(y*win_stride + x*4) as usize] = 0; // blue
+            mmap[(y*win_stride + x*4 + 1) as usize] = y as u8; // green
+            mmap[(y*win_stride + x*4 + 2) as usize] = x as u8; // red
+            mmap[(y*win_stride + x*4 + 3) as usize] = 0; // nothing
+        }
+    }
 
     let surf    = prot_compositor.create_surface(&mut stream, &mut id_alloc)?;
     let xdgsurf = prot_wm_base.get_xdg_surface(&mut stream, &mut id_alloc, &surf)?;
 
     let mut toplevel = xdgsurf.get_toplevel(&mut stream, &mut id_alloc)?;
-
+    
+    toplevel.set_title(&mut stream, "Title lul");
     surf.commit(&mut stream);
 
     loop {
@@ -334,6 +514,25 @@ fn main() -> std::io::Result<()>{
             None => (),
             Some(m) => {
                 if m.object == xdgsurf.id && m.opcode == 0 {
+                    WaylandMessage::new(xdgsurf.id, 4, &m.payload).send(&mut stream)?;
+                    break;
+                }
+            }
+        }
+    }
+    
+    surf.attach_buffer(&mut stream, &buffer, 0, 0);
+    surf.damage(&mut stream, 0, 0, u32::max_value(), u32::max_value());
+    surf.commit(&mut stream);
+    
+    loop {
+        match WaylandMessage::check_messages(&mut stream)? {
+            None => (),
+            Some(m) => {
+                if m.object == prot_wm_base.id && m.opcode == 0 {
+                    WaylandMessage::new(prot_wm_base.id, 3, &m.payload).send(&mut stream)?;
+                    println!("pong!")
+                } else if m.object == xdgsurf.id && m.opcode == 0 {
                     WaylandMessage::new(xdgsurf.id, 4, &m.payload).send(&mut stream)?;
                     break;
                 } else if m.object == toplevel.id && m.opcode == 0 {
