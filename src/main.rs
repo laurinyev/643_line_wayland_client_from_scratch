@@ -584,7 +584,7 @@ fn main() -> std::io::Result<()>{
 
     let mut toplevel = xdgsurf.get_toplevel(&mut stream, &mut id_alloc)?;
     
-    toplevel.set_title(&mut stream, "Title lul");
+    toplevel.set_title(&mut stream, "643 LoC Wayland");
     toplevel.set_min_size(&mut stream, win_width as i32, win_height as i32);
     toplevel.set_max_size(&mut stream, win_width as i32, win_height as i32);
     let decoration_mgr = XDGDecorationManager::new(&mut stream, &mut id_alloc, &reg)?;

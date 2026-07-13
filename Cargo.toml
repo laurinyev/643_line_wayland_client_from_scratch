@@ -1,5 +1,5 @@
 [package]
-name = "csrv_experiments"
+name = "wayland_client_from_scratch_in_643_lines"
 version = "0.1.0"
 edition = "2024"
 

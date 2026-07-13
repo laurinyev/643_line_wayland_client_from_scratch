@@ -9,14 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4388bee8683e3d04af747c73422af53102d2bd24d9eadb6cbc100baef4b43f8"
 
 [[package]]
-name = "csrv_experiments"
-version = "0.1.0"
-dependencies = [
- "memmap2",
- "rustix",
-]
-
-[[package]]
 name = "errno"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -58,6 +50,14 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "windows-sys",
+]
+
+[[package]]
+name = "wayland_client_from_scratch_in_643_lines"
+version = "0.1.0"
+dependencies = [
+ "memmap2",
+ "rustix",
 ]
 
 [[package]]
