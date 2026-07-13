@@ -219,6 +219,8 @@ impl WaylandRegistry {
         let mut msg = Vec::new();
        
         u32le(&mut msg, global.num_name);
+        string(&mut msg, &global.str_name);
+        u32le(&mut msg, global.version);
         u32le(&mut msg, new_id);
 
         WaylandMessage::new(self.id, 0, &msg).send(stream)?;
