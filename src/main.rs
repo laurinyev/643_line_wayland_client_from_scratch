@@ -11,11 +11,11 @@ use rustix::{
 use memmap2::MmapMut;
 
 fn u16le(buf: &mut Vec<u8>, x: u16) {
-    buf.extend_from_slice(&x.to_le_bytes());
+    buf.extend_from_slice(&x.to_ne_bytes());
 }
 
 fn u32le(buf: &mut Vec<u8>, x: u32) {
-    buf.extend_from_slice(&x.to_le_bytes());
+    buf.extend_from_slice(&x.to_ne_bytes());
 }
 
 fn string(buf: &mut Vec<u8>, s: &str) {
@@ -349,16 +349,16 @@ impl XDGToplevel {
     
     fn set_max_size(&self, stream: &mut UnixStream, width: i32, height: i32) -> std::io::Result<()> {
         let mut msg = vec![];
-        msg.extend(&width.to_le_bytes());
-        msg.extend(&height.to_le_bytes());
+        msg.extend(&width.to_ne_bytes());
+        msg.extend(&height.to_ne_bytes());
         WaylandMessage::new(self.id, 7, &msg, None).send(stream)?; 
         Ok(())
     }
 
     fn set_min_size(&self, stream: &mut UnixStream, width: i32, height: i32) -> std::io::Result<()> {
         let mut msg = vec![];
-        msg.extend(&width.to_le_bytes());
-        msg.extend(&height.to_le_bytes());
+        msg.extend(&width.to_ne_bytes());
+        msg.extend(&height.to_ne_bytes());
         WaylandMessage::new(self.id, 8, &msg, None).send(stream)?;
         Ok(())
     }
